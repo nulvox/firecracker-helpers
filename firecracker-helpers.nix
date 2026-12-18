@@ -1,166 +1,53 @@
-# firecracker-helpers.nix
-{ lib
-, stdenv
-, fetchFromGitHub
-, makeWrapper
-, wrapperDir ? "/run/wrappers/bin" # NixOS security wrappers location
-, curl
-, iproute2
-, wget
-, docker
-, e2fsprogs
-, openssh
-, systemd
-, coreutils
-, findutils
-, gawk
-, gnugrep
-, gnused
-, util-linux
-, libcap
+{ lib, stdenvNoCC, go, makeWrapper, python3, e2fsprogs, docker-client
+, coreutils, curl, fetchurl
 }:
-
-# Configuration - modify these paths as needed
 let
-  # GitHub repository configuration
-  owner = "nulvox";  # Change this to your GitHub username
-  repo = "firecracker-helpers";      # Change this to your repository name
-  rev = "main";                    # Change this to specific commit/tag if desired
-  
-  # Installation paths for each script - customize as needed
-  installPaths = {
-    fc-kernel = "bin/fc-kernel.sh";
-    fc-rootfs = "bin/fc-rootfs.sh";
-    fc-nethelper = "bin/fc-nethelper";
-    # Add more scripts here as: script-name = "relative/path/from/store";
-  };
-  
-  # Source paths in your repository - update these to match your repo structure
-  sourcePaths = {
-    fc-kernel = "fc-kernel.sh";
-    fc-rootfs = "fc-rootfs.sh";
-    fc-nethelper = "fc-nethelper"; 
+  pins = builtins.fromJSON (builtins.readFile ./pins.json);
+  kernel = fetchurl pins.kernel;
+  versionTag = "v${pins.firecracker.version}-x86_64";
+  release = fetchurl {
+    inherit (pins.firecracker) url sha256;
+    name = "firecracker-${versionTag}.tar.gz";
   };
 
-in stdenv.mkDerivation rec {
+in stdenvNoCC.mkDerivation {
   pname = "firecracker-helpers";
-  version = "1.0.0";
-
-  src = fetchFromGitHub {
-    inherit owner repo rev;
-    sha256 = "k1igjHTxSImLGGDlOXn5i03tYpzpeTwzeaUzr2XJkTs=";
-  };
-
-  nativeBuildInputs = [ makeWrapper ];
-
-  # Runtime dependencies
-  buildInputs = [
-    curl
-    wget
-    docker
-    e2fsprogs
-    openssh
-    systemd
-    coreutils
-    findutils
-    gawk
-    gnugrep
-    gnused
-    util-linux
-    libcap
-  ];
-
-  # Don't run configure/make
-  dontConfigure = true;
-  dontBuild = true;
-
+  version = "2.0.0-dev";
+  src = lib.cleanSource ./.;
+  nativeBuildInputs = [ go makeWrapper python3 ];
+  dontStrip = true; # Keep the verified upstream static binaries byte-for-byte.
+  buildPhase = ''
+    export HOME="$TMPDIR" GOCACHE="$TMPDIR/go-cache" CGO_ENABLED=0
+    go build -trimpath -buildvcs=false -o fc-init guest/init.go
+  '';
   installPhase = ''
-    runHook preInstall
-
-    mkdir -p $out/bin
-    
-    ${lib.concatStringsSep "\n" (lib.mapAttrsToList (scriptName: installPath: 
-      let sourcePath = sourcePaths.${scriptName} or "${scriptName}.sh";
-      in ''
-        # Install ${scriptName}
-        if [ -f "${sourcePath}" ]; then
-          ${if scriptName == "fc-nethelper" then ''
-            # Special handling for fc-nethelper - needs capabilities
-            install -m 755 "${sourcePath}" "$out/${installPath}"
-            
-            # Set capabilities on the binary (will be lost, but documented)
-            echo "fc-nethelper installed - requires CAP_NET_ADMIN capability"
-            echo "Run: sudo setcap cap_net_admin+ep $out/${installPath}"
-            echo "Or use NixOS security wrapper (see passthru.securityWrapper)"
-            
-            # Don't wrap fc-nethelper with other dependencies to avoid capability issues
-          '' else ''
-            install -m 755 "${sourcePath}" "$out/${installPath}"
-            
-            # Wrap the script with runtime dependencies in PATH
-            wrapProgram "$out/${installPath}" \
-              --prefix PATH : ${lib.makeBinPath [
-                curl
-                wget
-                docker
-                e2fsprogs
-                openssh
-                systemd
-                coreutils
-                findutils
-                gawk
-                gnugrep
-                gnused
-                util-linux
-                libcap
-              ]}
-          ''}
-        else
-          echo "Warning: Source file ${sourcePath} not found for ${scriptName}"
-        fi
-      ''
-    ) installPaths)}
-
-    runHook postInstall
+    install -Dm755 fcvm "$out/bin/fcvm"
+    install -Dm755 fc-init "$out/libexec/fc-init"
+    tar -xzf "${release}"
+    install -Dm755 release-${versionTag}/firecracker-${versionTag} "$out/libexec/firecracker"
+    install -Dm755 release-${versionTag}/jailer-${versionTag} "$out/libexec/jailer"
+    install -Dm644 release-${versionTag}/LICENSE "$out/share/firecracker/LICENSE"
+    install -Dm644 release-${versionTag}/NOTICE "$out/share/firecracker/NOTICE"
+    install -Dm644 release-${versionTag}/THIRD-PARTY "$out/share/firecracker/THIRD-PARTY"
+    install -Dm644 pins.json "$out/share/firecracker/pins.json"
+    patchShebangs "$out/bin/fcvm"
+    wrapProgram "$out/bin/fcvm" \
+      --prefix PATH : ${lib.makeBinPath [ coreutils curl e2fsprogs docker-client ]} \
+      --set-default FC_PINS "$out/share/firecracker/pins.json" \
+      --set-default FC_INIT "$out/libexec/fc-init" \
+      --set-default FC_KERNEL "${kernel}" \
+      --set-default FC_FIRECRACKER "$out/libexec/firecracker" \
+      --set-default FC_JAILER "$out/libexec/jailer"
   '';
-
-  # Add shell completions if your scripts support them
-  postInstall = ''
-    # Create symlinks with more convenient names if desired
-    ${lib.concatStringsSep "\n" (lib.mapAttrsToList (scriptName: installPath: ''
-      # Optional: create additional symlinks
-      # ln -s "$out/${installPath}" "$out/bin/${scriptName}"
-    '') installPaths)}
+  doInstallCheck = true;
+  installCheckPhase = ''
+    "$out/bin/fcvm" --help
+    "$out/bin/fcvm" run --help
   '';
-
-  # Provide security wrapper configuration for NixOS
-  passthru.securityWrapper = {
-    fc-nethelper = {
-      source = "${placeholder "out"}/bin/fc-nethelper";
-      owner = "root";
-      group = "root";
-      capabilities = "cap_net_admin+ep";
-      permissions = "u+rx,g+x,o+x";
-    };
-  };
-
-  meta = with lib; {
-    description = "Tools for working with Firecracker microVMs - kernel and rootfs builders";
-    longDescription = ''
-      A collection of scripts for building and managing Firecracker microVM components:
-      - fc-kernel.sh: Download CI-built kernels and configurations
-      - fc-rootfs.sh: Build rootfs images from Docker images/Dockerfiles
-      - fc-nethelper: Network helper for Firecracker (requires CAP_NET_ADMIN)
-      
-      These tools simplify the process of creating Firecracker-compatible kernels
-      and root filesystems for microVM development and testing.
-      
-      For fc-nethelper, either use sudo setcap or configure NixOS security wrapper:
-        security.wrappers.fc-nethelper = pkgs.firecracker-helpers.passthru.securityWrapper.fc-nethelper;
-    '';
-    homepage = "https://github.com/${owner}/${repo}";
-    license = licenses.mit;  # Change to match your license
-    maintainers = [ ];  # Add your maintainer info if desired
-    platforms = platforms.linux;  # These tools are Linux-specific
+  meta = {
+    description = "Build and run disposable Firecracker microVMs from local Docker images";
+    license = lib.licenses.mit;
+    platforms = [ "x86_64-linux" ];
+    mainProgram = "fcvm";
   };
 }

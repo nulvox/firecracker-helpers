@@ -1,16 +1,102 @@
-# firecracker-helpers
-A series of tools to help your firecracker installation be more like the AWS CI and more like Docker. 
+# Firecracker helpers
 
-## fc-nethelper
-This is an opinionated script to add and remove tap devices named after the new service and joins them to `virbr-fc`. It is assumed you have firewall rules properly established on `virbr-fc` or the bridge you set on line 5. If it is to be used in a service run by a non-root user, this script needs `NET_CAP_ADMIN` caps set. It would be nice to add a tool here to show how to set that bridge and associated firewalls up. 
+Build a guest disk from a local Docker image and run it on Firecracker. The
+guest has its own kernel and PID 1. You do not need to maintain a second
+Dockerfile or start a real Docker container just to boot it.
 
-## fc-kernel.sh
-This tool takes a firecracker commit hash or release version and a few optional flags to download the same kernels that firecracker version was tested against in CI. It also parses that version of the CI tooling to find the kernel command line parameters used in the upstream pipeline firecracker json guest configs. It then outputs a template config file, but has no knowledge of the rootfs you may have made with fc-rootfs.sh
+## Quick start on x86-64 Linux
 
-## fc-rootfs.sh
-This accepts a dockerfile, or docker image and builds a matching firecracker rootfs from it. The image has a newly generated unencrypted ssh key for immediate access, all required faculties for firecracker support, and is properly packed into a .ext4 file. 
-This allows easy setup of new target environments without the need to manually administer the server before use. This also allows for integration in decalrative systems and CI pipelines. 
+Requirements: Docker for builds, KVM read/write access for local runs, and
+Nix for the packaged tooling. The command is `fcvm` so it does not shadow
+the shell’s `fc` history builtin. Use a non-root host account in the KVM group.
 
-## firecracker-helpers.nix
-A .nix file for use with flakes to install these tools for use in NixOS. Not properly published, to be used with flakes.
+```sh
+nix build
+fcvm=./result/bin/fcvm
 
+# Use an existing local image or build it from a Dockerfile.
+docker pull alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1
+"$fcvm" build alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 ./alpine-guest --size-mib 96
+"$fcvm" run ./alpine-guest --timeout 15 -- /bin/sh -c 'echo hello from the guest'
+```
+
+For the headless Chromium example:
+
+```sh
+"$fcvm" build --context ./examples/chromium fc-chromium:local ./chromium-guest
+"$fcvm" run ./chromium-guest --memory-mib 1024 --timeout 30
+```
+
+Chromium renders a local data URL with its sandbox on. APK contents can change
+on rebuild; the guest artifact records the immutable local Docker image ID.
+For your own reproducible builds, pin the base image and dependency sources.
+
+## What the OCI import supports
+
+- Metadata comes from the same image ID as the exported filesystem.
+  `ENTRYPOINT` + `CMD` is the default. Arguments after `--` replace `CMD`;
+  no implicit host shell is involved.
+- Image `Env`, `WorkingDir` and `User[:Group]` go to the guest, including
+  supplementary image groups when no explicit group was selected. Unknown
+  named users or groups fail rather than falling back to root. The app's
+  stdout/stderr appear on the host console; its exit status is returned.
+- Local runs copy the base disk into a temporary directory. Each invocation
+  starts fresh. Ctrl-C requests graceful shutdown and escalates if needed;
+  `--timeout` returns 124 and VM setup failures return 125.
+- There is no network interface, host mount, SSH key generation, interactive
+  terminal, Docker socket in the guest, Compose, or OCI volume semantics.
+  Build only trusted Dockerfiles/images; Docker builds themselves run on the
+  host's Docker daemon, outside the microVM. Do not bake secrets into images.
+
+## NixOS service mode
+
+This is separate from unprivileged `fcvm run`. Import
+`nixosModules.default` from a pinned checkout of this project and configure
+an explicit artifact, built before deployment:
+
+```nix
+services.firecrackerHelpers.guests.example = {
+  artifact = myGuestArtifact; # Nix store derivation/path containing image.json and root.ext4
+  cpus = 2;
+  memoryMiB = 512;
+  # autoStart = true;          # optional; default is manual
+};
+```
+
+To stage an existing **non-secret** build for a local deployment,
+`nix store add-path ./alpine-guest` prints a store path that can be assigned
+to `artifact`. Store contents are locally readable by other users and are
+not secret storage. Do not deploy an arbitrary user-writable artifact in
+a privileged service.
+
+Use `systemctl start firecracker-helper-example` and
+`journalctl -u firecracker-helper-example`. The managed unit owns a
+root-only scratch directory on disk; the pinned static upstream jailer runs the VMM
+as a dedicated non-root account in a private network namespace. The VM stays
+disconnected and the unit does not restart on failures. Scratch disks are
+cleaned up on stop and before restart; use this for disposable small guests, not persistent data.
+
+The old `fc-kernel.sh`, `fc-rootfs.sh` and `fc-nethelper` flows are superseded.
+They have no role in the new setup, and this repo does not switch an existing
+NixOS unit in another repo. Before replacing one, check its jobs, config and
+rollback path. Design networked guests separately: per-guest TAP in the
+correct namespace, deny LAN/VPN by default, explicit egress, and cleanup
+tests before enabling forwarding.
+
+## Tests
+
+- `FC_COMMAND=$PWD/result/bin/fcvm ./tests/smoke.sh`
+  builds and boots a real guest twice, checks UID/GID, environment, working
+  directory, command overrides, exit status, shutdown and disk isolation.
+- `nix build .#checks.x86_64-linux.managed --no-link -L` exercises the managed
+  jailer and systemd unit in nested KVM. If your Nix build users cannot
+  access KVM, build `#checks.x86_64-linux.managed.driver` with
+  `--no-link --print-out-paths` and run its `bin/nixos-test-driver` from a
+  scratch directory as your normal KVM-enabled user. Use a fresh private
+  `XDG_RUNTIME_DIR` if you run multiple test drivers concurrently.
+
+The x86-64 kernel and static Firecracker release are SHA-256-pinned in
+`pins.json`. An unpackaged run can download the same kernel with `./fcvm kernel
+./vmlinux` and use `FC_KERNEL=./vmlinux`. Build the static guest init with
+`CGO_ENABLED=0 go build -trimpath -o fc-init guest/init.go`. Direct image-to-tar
+import uses e2fsprogs 1.47.4 with libarchive support; no host rootfs extraction.
