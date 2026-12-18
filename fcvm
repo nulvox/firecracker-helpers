@@ -2,6 +2,8 @@
 """Build disposable Firecracker microVMs from trusted local Docker images."""
 import argparse
 import ctypes
+from contextlib import contextmanager
+import fcntl
 import gzip
 import hashlib
 import http.client
@@ -12,6 +14,7 @@ import re
 import secrets
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -161,7 +164,38 @@ def stop_guest(path):
         conn.close()
 
 
-def populate(a, work, kernel, init, token):
+@contextmanager
+def private_vsock(a):
+    if a.vsock_dir is None:
+        yield None
+        return
+    if a.jail_user or os.geteuid() == 0:
+        raise ValueError("private vsock is only supported with the local non-root runner")
+    path = a.vsock_dir.resolve(strict=True)
+    metadata = path.stat()
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+        raise ValueError("vsock needs an existing owner-only directory")
+    uds = path / "guest.vsock"
+    if len(os.fsencode(uds)) + len("_4294967295") >= 108:
+        raise ValueError("vsock Unix socket path is too long")
+    # Serialize launches using the same directory. Do not unlink the lock:
+    # another opener could otherwise lock a different inode at the same path.
+    fd = os.open(path / ".fcvm-vsock.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "rb") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            raise ValueError("another VM is using this vsock directory") from e
+        if os.path.lexists(uds):
+            raise ValueError("a VM socket already exists in the vsock directory")
+        try:
+            yield uds
+        finally:
+            if uds.is_socket():
+                uds.unlink()
+
+
+def populate(a, work, kernel, init, token, vsock=None):
     meta = read_json(a.artifact / "image.json")
     if meta.get("format") != 1:
         raise ValueError("unsupported artifact manifest")
@@ -173,13 +207,16 @@ def populate(a, work, kernel, init, token):
     call("cp", "--reflink=auto", "--sparse=always", "--",
          a.artifact / "root.ext4", work / "root.ext4")
     os.chmod(work / "root.ext4", 0o600)
-    (work / "config.json").write_text(json.dumps({
+    config = {
         "boot-source": {"kernel_image_path": str(kernel), "initrd_path": "initrd.gz",
                         "boot_args": "console=ttyS0 reboot=k panic=1 rdinit=/init quiet"},
         "drives": [{"drive_id": "root", "path_on_host": "root.ext4",
                     "is_root_device": True, "is_read_only": False}],
         "machine-config": {"vcpu_count": a.cpus, "mem_size_mib": a.memory_mib},
-    }))
+    }
+    if vsock is not None:
+        config["vsock"] = {"guest_cid": 3, "uds_path": str(vsock)}
+    (work / "config.json").write_text(json.dumps(config))
 
 
 def jail_layout(a, base, kernel):
@@ -226,7 +263,8 @@ def boot(a):
             raise ValueError("jail scratch filesystem is mounted nodev; use a private directory on a device-enabled filesystem")
     elif os.geteuid() == 0:
         raise ValueError("refusing to run an unjailed VM as root")
-    with tempfile.TemporaryDirectory(prefix="fc-run-", dir=jail_base) as tmp:
+    with private_vsock(a) as vsock, tempfile.TemporaryDirectory(
+            prefix="fc-run-", dir=jail_base) as tmp:
         base = work = Path(tmp)
         launcher = [str(a.firecracker)]
         account = None
@@ -234,7 +272,7 @@ def boot(a):
             work, kernel, launcher, account = jail_layout(a, base, kernel)
         token = secrets.token_hex(16)
         sock = work / "api.sock"
-        populate(a, work, kernel, a.init, token)
+        populate(a, work, kernel, a.init, token, vsock)
         if account is not None:
             os.chmod(work / "config.json", 0o444)
             os.chmod(work / "initrd.gz", 0o444)
@@ -331,6 +369,7 @@ def main(argv=None):
     r.add_argument("--jailer", type=Path, default=Path(os.getenv("FC_JAILER", "jailer")))
     r.add_argument("--jail-user", help="dedicated non-root host account for a managed jail")
     r.add_argument("--jail-base", type=Path, help="root-only runtime directory for the jail")
+    r.add_argument("--vsock-dir", type=Path, help="owner-only directory for optional local guest vsock (no NIC)")
     r.add_argument("--cpus", type=positive, default=2)
     r.add_argument("--memory-mib", type=positive, default=512)
     r.add_argument("--timeout", type=positive, help="maximum run time in seconds")
