@@ -48,6 +48,21 @@ For your own reproducible builds, pin the base image and dependency sources.
   Build only trusted Dockerfiles/images; Docker builds themselves run on the
   host's Docker daemon, outside the microVM. Do not bake secrets into images.
 
+## Optional local vsock
+
+`fcvm run --vsock-dir DIRECTORY` adds a virtio-vsock device without
+adding a network interface. Create a fresh owner-only directory per
+launch. Firecracker exposes `guest.vsock` there with guest CID 3.
+Guest connections to host CID 2, port N, go to a host Unix listener
+named `guest.vsock_N`. For host-initiated connections, Firecracker uses
+its [Unix socket handshake](https://github.com/firecracker-microvm/firecracker/blob/v1.15.1/docs/vsock.md).
+
+This option is for the non-root local runner. The application owns any
+port listeners and the parent directory; `fcvm` cleans up its own main
+socket and serializes launches in that directory. The guest kernel
+needs virtio-vsock support. Keep the default (no vsock) unless a guest
+needs an explicit host communication channel.
+
 ## NixOS service mode
 
 This is separate from unprivileged `fcvm run`. Import
