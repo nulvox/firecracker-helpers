@@ -2,7 +2,7 @@
 # Requires Docker and KVM; use FC_COMMAND to select the packaged CLI.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-fc=${FC_COMMAND:-$here/fc}
+fcvm=${FC_COMMAND:-$here/fcvm}
 d=$(mktemp -d)
 tag=fc-smoke:${d##*.}
 cleanup() {
@@ -38,17 +38,17 @@ touch /work/prior
 printf 'PASS:%s:<%s>:<%s>\n' "$FC_DEMO" "$1" "$2"
 if [ "$1" = 'fail' ]; then exit 17; fi
 SH
-"$fc" build --context "$d" --size-mib 96 "$tag" "$d/artifact"
+"$fcvm" build --context "$d" --size-mib 96 "$tag" "$d/artifact"
 hash_before=$(sha256sum "$d/artifact/root.ext4")
-"$fc" run "$d/artifact" --timeout 15 >"$d/default"
+"$fcvm" run "$d/artifact" --timeout 15 >"$d/default"
 grep -F 'PASS:from-image:<default>:<two words>' "$d/default"
-"$fc" run "$d/artifact" --timeout 15 -- 'override; no shell' 'an argument' >"$d/override"
+"$fcvm" run "$d/artifact" --timeout 15 -- 'override; no shell' 'an argument' >"$d/override"
 grep -F 'PASS:from-image:<override; no shell>:<an argument>' "$d/override"
 rc=0
-"$fc" run "$d/artifact" --timeout 15 -- fail 'requested exit' >"$d/fail" || rc=$?
+"$fcvm" run "$d/artifact" --timeout 15 -- fail 'requested exit' >"$d/fail" || rc=$?
 test "$rc" = 17
 rc=0
-"$fc" run "$d/artifact" --timeout 3 -- sleep >"$d/stop" || rc=$?
+"$fcvm" run "$d/artifact" --timeout 3 -- sleep >"$d/stop" || rc=$?
 test "$rc" = 124
 grep -F 'graceful-stop' "$d/stop"
 test "$hash_before" = "$(sha256sum "$d/artifact/root.ext4")"
@@ -62,10 +62,10 @@ with open(p,"w") as f:
     json.dump(m,f)
 PY
 rc=0
-"$fc" run "$d/artifact" --timeout 15 >"$d/bad-user" || rc=$?
+"$fcvm" run "$d/artifact" --timeout 15 >"$d/bad-user" || rc=$?
 test "$rc" = 126
 grep -F 'unknown image user' "$d/bad-user"
 rc=0
-"$fc" build "$tag" "$d/artifact" || rc=$?
+"$fcvm" build "$tag" "$d/artifact" || rc=$?
 test "$rc" = 125
 printf 'Firecracker smoke test passed.\n'

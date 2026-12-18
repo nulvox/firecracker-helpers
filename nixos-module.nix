@@ -73,7 +73,7 @@ in {
       preStart = cleanup name;
       postStop = cleanup name;
       script = ''
-        exec ${cfg.package}/bin/fc run \
+        exec ${cfg.package}/bin/fcvm run \
           --jail-user ${lib.escapeShellArg (user name)} \
           --jail-base ${lib.escapeShellArg (scratch name)} \
           --cpus ${toString vm.cpus} --memory-mib ${toString vm.memoryMiB} \

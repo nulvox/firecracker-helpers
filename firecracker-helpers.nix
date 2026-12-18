@@ -21,7 +21,7 @@ in stdenvNoCC.mkDerivation {
     go build -trimpath -buildvcs=false -o fc-init guest/init.go
   '';
   installPhase = ''
-    install -Dm755 fc "$out/bin/fc"
+    install -Dm755 fcvm "$out/bin/fcvm"
     install -Dm755 fc-init "$out/libexec/fc-init"
     tar -xzf "${release}"
     install -Dm755 release-${versionTag}/firecracker-${versionTag} "$out/libexec/firecracker"
@@ -30,8 +30,8 @@ in stdenvNoCC.mkDerivation {
     install -Dm644 release-${versionTag}/NOTICE "$out/share/firecracker/NOTICE"
     install -Dm644 release-${versionTag}/THIRD-PARTY "$out/share/firecracker/THIRD-PARTY"
     install -Dm644 pins.json "$out/share/firecracker/pins.json"
-    patchShebangs "$out/bin/fc"
-    wrapProgram "$out/bin/fc" \
+    patchShebangs "$out/bin/fcvm"
+    wrapProgram "$out/bin/fcvm" \
       --prefix PATH : ${lib.makeBinPath [ coreutils curl e2fsprogs docker-client ]} \
       --set-default FC_PINS "$out/share/firecracker/pins.json" \
       --set-default FC_INIT "$out/libexec/fc-init" \
@@ -41,13 +41,13 @@ in stdenvNoCC.mkDerivation {
   '';
   doInstallCheck = true;
   installCheckPhase = ''
-    "$out/bin/fc" --help
-    "$out/bin/fc" run --help
+    "$out/bin/fcvm" --help
+    "$out/bin/fcvm" run --help
   '';
   meta = {
     description = "Build and run disposable Firecracker microVMs from local Docker images";
     license = lib.licenses.mit;
     platforms = [ "x86_64-linux" ];
-    mainProgram = "fc";
+    mainProgram = "fcvm";
   };
 }

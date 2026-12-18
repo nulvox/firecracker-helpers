@@ -7,23 +7,24 @@ Dockerfile or start a real Docker container just to boot it.
 ## Quick start on x86-64 Linux
 
 Requirements: Docker for builds, KVM read/write access for local runs, and
-Nix for the packaged tooling. Use a non-root host account in the KVM group.
+Nix for the packaged tooling. The command is `fcvm` so it does not shadow
+the shell’s `fc` history builtin. Use a non-root host account in the KVM group.
 
 ```sh
 nix build
-fc=./result/bin/fc
+fcvm=./result/bin/fcvm
 
 # Use an existing local image or build it from a Dockerfile.
 docker pull alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1
-"$fc" build alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 ./alpine-guest --size-mib 96
-"$fc" run ./alpine-guest --timeout 15 -- /bin/sh -c 'echo hello from the guest'
+"$fcvm" build alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 ./alpine-guest --size-mib 96
+"$fcvm" run ./alpine-guest --timeout 15 -- /bin/sh -c 'echo hello from the guest'
 ```
 
 For the headless Chromium example:
 
 ```sh
-"$fc" build --context ./examples/chromium fc-chromium:local ./chromium-guest
-"$fc" run ./chromium-guest --memory-mib 1024 --timeout 30
+"$fcvm" build --context ./examples/chromium fc-chromium:local ./chromium-guest
+"$fcvm" run ./chromium-guest --memory-mib 1024 --timeout 30
 ```
 
 Chromium renders a local data URL with its sandbox on. APK contents can change
@@ -49,7 +50,7 @@ For your own reproducible builds, pin the base image and dependency sources.
 
 ## NixOS service mode
 
-This is separate from unprivileged `fc run`. Import
+This is separate from unprivileged `fcvm run`. Import
 `nixosModules.default` from a pinned checkout of this project and configure
 an explicit artifact, built before deployment:
 
@@ -84,7 +85,7 @@ tests before enabling forwarding.
 
 ## Tests
 
-- `FC_COMMAND=$PWD/result/bin/fc ./tests/smoke.sh`
+- `FC_COMMAND=$PWD/result/bin/fcvm ./tests/smoke.sh`
   builds and boots a real guest twice, checks UID/GID, environment, working
   directory, command overrides, exit status, shutdown and disk isolation.
 - `nix build .#checks.x86_64-linux.managed --no-link -L` exercises the managed
@@ -95,7 +96,7 @@ tests before enabling forwarding.
   `XDG_RUNTIME_DIR` if you run multiple test drivers concurrently.
 
 The x86-64 kernel and static Firecracker release are SHA-256-pinned in
-`pins.json`. An unpackaged run can download the same kernel with `./fc kernel
+`pins.json`. An unpackaged run can download the same kernel with `./fcvm kernel
 ./vmlinux` and use `FC_KERNEL=./vmlinux`. Build the static guest init with
 `CGO_ENABLED=0 go build -trimpath -o fc-init guest/init.go`. Direct image-to-tar
 import uses e2fsprogs 1.47.4 with libarchive support; no host rootfs extraction.

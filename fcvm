@@ -213,7 +213,7 @@ def boot(a):
         raise ValueError("need read/write access to /dev/kvm (usually group kvm)")
     kernel = a.kernel.resolve()
     if sha256(kernel) != kernel_pin()["sha256"]:
-        raise ValueError("kernel digest mismatch; use 'fc kernel' or the packaged kernel")
+        raise ValueError("kernel digest mismatch; use 'fcvm kernel' or the packaged kernel")
     if bool(a.jail_user) != bool(a.jail_base):
         raise ValueError("--jail-user and --jail-base must be supplied together")
     jail_base = None
@@ -295,7 +295,7 @@ def boot(a):
                         proc.wait()
                     reader.join()
                 if timeout:
-                    print("fc: guest timed out", file=sys.stderr)
+                    print("fcvm: guest timed out", file=sys.stderr)
                     return 124
                 if interrupted:
                     return result[0] if result else 130
@@ -314,7 +314,7 @@ def main(argv=None):
     if "--" in argv:
         n = argv.index("--")
         argv, command = argv[:n], argv[n + 1:]
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(prog="fcvm", description=__doc__)
     sub = p.add_subparsers(required=True, dest="action")
     k = sub.add_parser("kernel", help="download and verify the pinned x86_64 guest kernel")
     k.add_argument("output", type=Path)
@@ -348,7 +348,7 @@ def main(argv=None):
                 p.error("run requires --kernel or FC_KERNEL")
             return boot(a)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
-        print(f"fc: {e}", file=sys.stderr)
+        print(f"fcvm: {e}", file=sys.stderr)
         return EXIT
     return 0
 
